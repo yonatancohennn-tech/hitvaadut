@@ -253,7 +253,7 @@ const GOOGLE = '<svg viewBox="0 0 48 48" width="20" height="20" aria-hidden="tru
 function login(next) {
   after = next || null; if (me) return true;
   ask('כניסה להתוועדות', S.demo ? '<p class="sub">בגרסת הניסיון נכנסים בלי מייל ובלי סיסמה, רק ממלאים שם.</p><button class="main wide" data-act="google">כניסה לניסיון</button>'
-    : `<button class="wide line" data-act="google">${GOOGLE}המשך עם Google</button><p class="or"><span>או עם מייל</span></p><div class="seg wide"><button data-act="lmode" data-v="in" aria-pressed="true">כניסה</button><button data-act="lmode" data-v="up" aria-pressed="false">הרשמה</button></div><form id="fl" data-m="in"><label>מייל<input id="l-mail" type="email" dir="ltr" required autocomplete="email"></label><label>סיסמה<input id="l-pass" type="password" dir="ltr" required minlength="6" autocomplete="current-password"></label><p class="err" id="lerr" role="alert"></p><button class="main wide" id="lgo">כניסה</button><button type="button" class="link sub" data-act="reset">שכחתי סיסמה</button></form>`);
+    : `<button class="wide line" data-act="google">${GOOGLE}המשך עם Google</button><p class="or"><span>או עם מייל</span></p><div class="seg wide"><button data-act="lmode" data-v="in" aria-pressed="true">כניסה</button><button data-act="lmode" data-v="up" aria-pressed="false">הרשמה</button></div><form id="fl" data-m="in"><label>מייל<input id="l-mail" type="email" dir="ltr" required autocomplete="email"></label><label>סיסמה<input id="l-pass" type="password" dir="ltr" required minlength="6" autocomplete="current-password"></label><p class="err" id="lerr" role="alert"></p><button class="main wide" id="lgo">כניסה</button><button type="button" class="link sub" data-act="reset">שכחתי סיסמה</button></form><p class="or"><span>רק מסתכלים?</span></p><a class="btn soft wide" href="?demo">ניסיון בלי הרשמה, עם נתונים לדוגמה</a>`);
   return false;
 }
 function rsvpDialog() {
@@ -343,8 +343,9 @@ function shabbat() { const end = local.get('shab', true) && restUntil(Date.now()
 async function refreshMe() { if (!me) { prof = priv = null; admin = false; return; } [prof, priv, admin] = await Promise.all([S.getUser(S.uid()), S.getPrivate(), S.isAdmin()]); }
 (async () => {
   zoom(); shabbat(); chrome('home'); view.innerHTML = SK.row.repeat(5); setInterval(shabbat, 6e4);
-  S = firebaseConfig.apiKey ? (await import('./boot-firebase.js')).start(firebaseConfig) : (await import('./store-demo.js')).start();
-  $('#demo').hidden = !S.demo; let depth = history.state?.d ?? 0; history.replaceState({ d: depth }, ''); moved = depth;
+  const live = !!firebaseConfig.apiKey, trial = new URLSearchParams(location.search).has('demo');
+  S = live && !trial ? (await import('./boot-firebase.js')).start(firebaseConfig) : (await import('./store-demo.js')).start();
+  $('#demo').hidden = !S.demo; if (live && trial) $('#demo').insertAdjacentHTML('beforeend', ' <a href="./">לאפליקציה האמיתית</a>'); let depth = history.state?.d ?? 0; history.replaceState({ d: depth }, ''); moved = depth;
   addEventListener('hashchange', () => { const d = history.state?.d; if (d == null) history.replaceState({ d: ++depth }, ''); else depth = d; moved = depth; if (dlg.open) dlg.close(); route(); });
   S.onUser(async (u) => { me = u; try { await refreshMe(); } catch (e) { toast(say(e)); } if (u && !prof) { const h = location.hash.slice(1); if (h && h !== 'profile') local.set('back', h); } const next = after; after = null; await route(); if (u && prof && next === 'rsvp' && $('.ev')) rsvpDialog(); });
   if (!S.demo && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
