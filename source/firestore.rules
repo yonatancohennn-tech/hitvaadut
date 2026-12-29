@@ -1,0 +1,135 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function admin() { return signed() && exists(/databases/$(db)/documents/admins/$(me())); }
+    function str(v, a, b) { return v is string && v.size() >= a && v.size() <= b; }
+    function now() { return request.time.toMillis(); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function evPath(id) { return /databases/$(db)/documents/events/$(id); }
+    function rsPath(id, u) { return /databases/$(db)/documents/events/$(id)/rsvps/$(u); }
+
+    // Seats this person holds in the event before / after the write
+    function held(id, u) { return exists(rsPath(id, u)) && get(rsPath(id, u)).data.state == 'in' ? get(rsPath(id, u)).data.seats : 0; }
+    function willHold(id, u) { return existsAfter(rsPath(id, u)) && getAfter(rsPath(id, u)).data.state == 'in' ? getAfter(rsPath(id, u)).data.seats : 0; }
+    function seatsMatch(id, u) { return getAfter(evPath(id)).data.taken - get(evPath(id)).data.taken == willHold(id, u) - held(id, u); }
+    function isHost(id) { return signed() && get(evPath(id)).data.hostId == me(); }
+
+    match /admins/{uid} { allow get: if signed() && me() == uid; }   // added only from the Firebase console
+
+    match /private/{uid} {
+      allow read, delete: if signed() && me() == uid;
+      allow create, update: if signed() && me() == uid && request.resource.data.size() <= 8;
+    }
+
+    match /users/{uid} {
+      function profile(d) {
+        return d.keys().hasOnly(['name','role','title','org','city','bio','photo','likes','verified','created'])
+          && str(d.name, 2, 60) && d.role in ['guest','host'] && str(d.title, 0, 40) && str(d.org, 0, 80)
+          && str(d.city, 0, 40) && str(d.bio, 0, 1500) && str(d.photo, 0, 60000);
+      }
+      allow read: if true;
+      allow create: if signed() && me() == uid && profile(request.resource.data)
+        && request.resource.data.likes == 0 && request.resource.data.verified == false;
+      allow update: if signed() && (
+        (me() == uid && profile(request.resource.data) && !changed().hasAny(['likes','verified','created']))
+        || (me() != uid && changed().hasOnly(['likes']) && likeDelta(/databases/$(db)/documents/users/$(uid)/likes/$(me())))
+        || (admin() && changed().hasOnly(['verified'])));
+      allow delete: if signed() && me() == uid;
+      match /likes/{u} {
+        allow get: if signed() && me() == u;
+        allow create, delete: if signed() && me() == u && u != uid
+          && getAfter(/databases/$(db)/documents/users/$(uid)).data.likes
+             - get(/databases/$(db)/documents/users/$(uid)).data.likes == (existsAfter(/databases/$(db)/documents/users/$(uid)/likes/$(u)) ? 1 : -1);
+      }
+    }
+
+    // A counter may move by exactly one, together with the matching like document
+    function likeDelta(p) {
+      return (request.resource.data.likes == resource.data.likes + 1 && !exists(p) && existsAfter(p))
+          || (request.resource.data.likes == resource.data.likes - 1 && exists(p) && !existsAfter(p));
+    }
+
+    match /events/{id} {
+      function shape(d) {
+        return d.keys().hasOnly(['hostId','hostName','hostTitle','kind','title','about','topic','audience','lang','city','address',
+            'hideAddress','online','start','end','until','weekly','capacity','taken','likes','cover','photos','kibud','bring','updates','status','hidden','created'])
+          && d.kind in ['farb','shiur'] && str(d.title, 3, 90) && str(d.about, 0, 6000) && str(d.topic, 0, 40)
+          && d.audience in ['all','men','women','youth','family'] && str(d.city, 2, 40) && str(d.address, 0, 160)
+          && (!d.hideAddress || d.address == '')
+          && d.start is int && d.end is int && d.end > d.start && d.end - d.start <= 86400000 && d.until is int && d.until >= d.end
+          && d.until <= d.start + 34560000000 && d.weekly is bool && d.capacity is int && d.capacity >= 0 && d.capacity <= 5000
+          && str(d.cover, 0, 60000) && d.photos is int && d.photos >= 0 && d.photos <= 4
+          && str(d.kibud, 0, 200) && str(d.bring, 0, 200) && d.updates is list && d.updates.size() <= 20
+          && d.status in ['open','closed','cancelled'];
+      }
+      function signedName(d) {
+        let u = getAfter(/databases/$(db)/documents/users/$(me())).data;
+        return d.hostName == u.name && d.hostTitle == u.title;
+      }
+      allow get: if resource == null || !resource.data.hidden || (signed() && resource.data.hostId == me()) || admin();
+      allow list: if resource.data.hidden == false || (signed() && resource.data.hostId == me()) || admin();
+      allow create: if signed() && shape(request.resource.data) && signedName(request.resource.data)
+        && request.resource.data.hostId == me() && request.resource.data.taken == 0 && request.resource.data.likes == 0
+        && request.resource.data.hidden == false && request.resource.data.status == 'open' && request.resource.data.end > now();
+      allow update: if signed() && (
+        (resource.data.hostId == me() && shape(request.resource.data) && signedName(request.resource.data)
+          && !changed().hasAny(['hostId','likes','hidden','created'])
+          && request.resource.data.taken is int && request.resource.data.taken >= 0
+          && (request.resource.data.capacity == 0 || request.resource.data.taken <= request.resource.data.capacity))
+        || (changed().hasOnly(['taken']) && request.resource.data.taken >= 0 && seatsMatch(id, me()))
+        || (changed().hasOnly(['likes']) && likeDelta(/databases/$(db)/documents/events/$(id)/likes/$(me())))
+        || (admin() && changed().hasOnly(['hidden'])));
+      allow delete: if signed() && resource.data.hostId == me();
+
+      match /private/place {   // exact address and online link, for registered people only
+        allow read: if isHost(id) || (signed() && held(id, me()) > 0);
+        allow write: if signed() && getAfter(evPath(id)).data.hostId == me()
+          && (request.resource == null || (str(request.resource.data.address, 0, 160) && str(request.resource.data.link, 0, 400) && str(request.resource.data.phone, 0, 20)));
+        allow delete: if isHost(id);
+      }
+      match /photos/{n} {
+        allow read: if true;
+        allow create, update: if signed() && getAfter(evPath(id)).data.hostId == me() && n in ['0','1','2','3']
+          && str(request.resource.data.data, 30, 260000) && request.resource.data.data.matches('data:image/jpeg;base64,[A-Za-z0-9+/=]+');
+        allow delete: if isHost(id);
+      }
+      match /likes/{u} {
+        allow get: if signed() && me() == u;
+        allow create, delete: if signed() && me() == u
+          && getAfter(evPath(id)).data.likes - get(evPath(id)).data.likes == (existsAfter(/databases/$(db)/documents/events/$(id)/likes/$(u)) ? 1 : -1);
+      }
+      match /rsvps/{u} {   // names and phones: the person and the host only
+        function ok(d) {
+          return d.keys().hasOnly(['name','phone','seats','note','state','at','came']) && str(d.name, 2, 60) && str(d.phone, 0, 20)
+            && d.seats is int && d.seats >= 1 && d.seats <= 10 && str(d.note, 0, 300) && d.state in ['in','wait'] && d.came is bool;
+        }
+        function fits() { let e = getAfter(evPath(id)).data; return e.capacity == 0 || e.taken <= e.capacity; }
+        function open() { let e = get(evPath(id)).data; return e.status == 'open' && !e.hidden && e.until > now(); }
+        allow get: if signed() && (me() == u || isHost(id));
+        allow list: if isHost(id);
+        allow create: if signed() && me() == u && ok(request.resource.data) && !request.resource.data.came && open() && seatsMatch(id, u)
+          && (request.resource.data.state == 'wait' || fits());
+        allow update: if ok(request.resource.data) && (
+          (signed() && me() == u && changed().hasOnly(['state']) && request.resource.data.state == 'in' && open() && seatsMatch(id, u) && fits())
+          || (isHost(id) && changed().hasOnly(['state','came']) && seatsMatch(id, u) && fits()));
+        allow delete: if (signed() && me() == u && (!existsAfter(evPath(id)) || seatsMatch(id, u))) || (isHost(id) && (!existsAfter(evPath(id)) || seatsMatch(id, u)));
+      }
+      match /comments/{c} {
+        allow read: if true;
+        allow create: if signed() && request.resource.data.keys().hasOnly(['uid','name','text','at','answer']) && request.resource.data.uid == me()
+          && request.resource.data.name == get(/databases/$(db)/documents/users/$(me())).data.name
+          && str(request.resource.data.text, 1, 600) && request.resource.data.answer == '';
+        allow update: if isHost(id) && changed().hasOnly(['answer']) && str(request.resource.data.answer, 0, 1500);
+        allow delete: if signed() && (resource.data.uid == me() || isHost(id) || admin());
+      }
+    }
+
+    match /reports/{r} {
+      allow create: if signed() && request.resource.data.keys().hasOnly(['uid','target','title','reason','at']) && request.resource.data.uid == me()
+        && str(request.resource.data.target, 1, 80) && str(request.resource.data.title, 0, 100) && str(request.resource.data.reason, 2, 500);
+      allow read, delete: if admin();
+    }
+  }
+}

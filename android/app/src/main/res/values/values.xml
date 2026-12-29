@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">התוועדות</string>
+    <string name="asset_statements" translatable="false">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://yonatancohennn-tech.github.io\"}}]</string>
+    <color name="brand">#8a1538</color>
+    <color name="bar">#ffffff</color>
+    <style name="App" parent="android:Theme.Translucent.NoTitleBar" />
+</resources>
